@@ -1,5 +1,5 @@
 """GUI port scanner built on Nmap. Scan only systems you own or may test."""
-import shutil, subprocess, threading, xml.etree.ElementTree as ET
+import hashlib, os, shutil, subprocess, threading, xml.etree.ElementTree as ET
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 
@@ -49,6 +49,36 @@ def parse_xml(text):
     return rows, notes
 
 
+MAGIC = {b"MZ": ("Windows program", (".exe", ".dll", ".sys", ".scr")),
+         b"%PDF": ("PDF", (".pdf",)),
+         b"\x89PNG": ("PNG image", (".png",)),
+         b"\xff\xd8\xff": ("JPEG image", (".jpg", ".jpeg")),
+         b"PK\x03\x04": ("ZIP-based file", (".zip", ".docx", ".xlsx", ".pptx", ".jar", ".apk")),
+         b"\x7fELF": ("Linux program", ("", ".so", ".bin"))}
+
+
+def check_file(path):
+    """Report hash and real type of a file. This is not an antivirus."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        head = f.read(8)
+        digest.update(head)
+        for block in iter(lambda: f.read(65536), b""):
+            digest.update(block)
+    ext = os.path.splitext(path)[1].lower()
+    kind, warning = "Unknown", ""
+    for sig, (name, exts) in MAGIC.items():
+        if head.startswith(sig):
+            kind = name
+            if ext not in exts:
+                warning = f"WARNING: content is a {name} but extension is '{ext}'"
+    sha = digest.hexdigest()
+    return "\n".join(filter(None, [
+        f"File: {path}", f"Size: {os.path.getsize(path)} bytes", f"Type: {kind}",
+        f"SHA-256: {sha}", warning,
+        f"Look up this hash: https://www.virustotal.com/gui/file/{sha}"]))
+
+
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
@@ -76,6 +106,7 @@ class App(tk.Tk):
         self.start_btn.pack(side="left")
         ttk.Button(bar, text="Stop", command=self.stop).pack(side="left", padx=5)
         ttk.Button(bar, text="Save report", command=self.save).pack(side="left")
+        ttk.Button(bar, text="Check file", command=self.pick_file).pack(side="left", padx=5)
         self.status = ttk.Label(bar, text="Ready"); self.status.pack(side="right")
 
         self.table = ttk.Treeview(self, columns=COLS, show="headings", height=12)
@@ -121,6 +152,17 @@ class App(tk.Tk):
         self.output.insert("end", "\n".join(self.notes) + ("\n" + err if err else ""))
         self.status.config(text=f"Done: {len(self.rows)} results")
 
+    def pick_file(self):
+        path = filedialog.askopenfilename()
+        if not path:
+            return
+        try:
+            report = check_file(path)
+        except OSError as e:
+            return messagebox.showerror("Cannot read file", str(e))
+        self.output.insert("end", report + "\n\n")
+        self.output.see("end")
+
     def stop(self):
         if self.proc and self.proc.poll() is None:
             self.proc.terminate()
@@ -138,5 +180,5 @@ class App(tk.Tk):
 
 if __name__ == "__main__":
     if not shutil.which("nmap"):
-        raise SystemExit("Nmap not found. Install it from nmap.org and add it to PATH.")
+        print("Nmap not found: port scans will fail, file check still works.")
     App().mainloop()
